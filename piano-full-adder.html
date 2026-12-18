@@ -163,12 +163,18 @@ function render(){
           stave.addClef(upper?'treble':'bass')
           if(!index)stave.addTimeSignature('4/4')
         }
-        if(index===ops.length-1)stave.setEndBarType(F.Barline.type.END)
+        stave.setBegBarType(F.Barline.type.NONE)
+        stave.setEndBarType(F.Barline.type.NONE)
         stave.setContext(ctx).draw()
         staves.push(stave)
-        if(!upper&&!j){
-          const brace=new F.StaveConnector(staves[r-1],stave)
-          brace.setType(F.StaveConnector.type.BRACE).setText(part).setContext(ctx).draw()
+        if(!upper){
+          const type=F.StaveConnector.type
+          const connect=kind=>new F.StaveConnector(staves[r-1],stave).setType(kind).setContext(ctx)
+          if(!j){
+            connect(type.BRACE).setText(part).draw()
+            connect(type.SINGLE_LEFT).draw()
+          }
+          connect(index===ops.length-1?type.BOLD_DOUBLE_RIGHT:type.SINGLE_RIGHT).draw()
         }
         voices.push(new F.Voice().addTickables(notes(F,act,part,upper)).setStave(stave))
       }
