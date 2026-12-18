@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ピアノ全加算器</title>
+<style>
+body { margin: 1em; }
+h1 { font-weight: normal; }
+label, button { display: inline-block; margin: .2em .5em .2em 0; }
+input { width: 5em; }
+dialog { max-width: min(38em, 85vw); line-height: 1.65; }
+#score { overflow-x: auto; }
+svg { display: block; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/vexflow@4.2.2/build/cjs/vexflow.js"></script>
+</head>
+<body>
+<h1>ピアノ全加算器</h1>
+<form id="inputs">
+  <label>A <input id="a" type="number" min="0" max="255" value="1" required></label>
+  <label>B <input id="b" type="number" min="0" max="255" value="1" required></label>
+  <label>初期桁上がり <select id="carry"><option>0</option><option>1</option></select></label>
+  <label>ビット数 <input id="bits" type="number" min="1" max="8" value="2" required></label>
+  <button type="button" id="save">MusicXML保存</button>
+  <button type="button" id="help">説明</button>
+</form>
+<p id="status" role="status"></p>
+<div id="score"></div>
+<dialog id="guide" aria-labelledby="title">
+  <form method="dialog"><button autofocus>閉じる</button></form>
+  <h2 id="title">ピアノでどうやって足すの？</h2>
+  <p>A と B に 0〜255 を入れると、A ＋ B ＋ 初期桁上がりを演奏する総譜ができます。ビット数は各入力を何桁の二進数で扱うかです。足りないときは自動で増えます。</p>
+  <h3>弾き方</h3>
+  <p>同じピアノで上の大譜表を A、下を B が担当します。広い和音は複数人で分担してください。1小節が1操作です。</p>
+  <ul>
+    <li>黒い符頭は普通に弾きます。すでに押されている鍵には力を加えません。</li>
+    <li>白抜きの菱形は音が出ないようにゆっくり押し、3拍分保持して4拍目に離します。これでペダルを離しても、その弦の響きが残ります。</li>
+    <li>A が右ペダルを最初の打鍵前に踏みます。＊で離し、Ped. で踏み直します。最後は響きを確認してから離します。</li>
+  </ul>
+  <h3>なぜ最初にレとミを鳴らすの？</h3>
+  <p>1の位には低いド（C2）から白鍵を4つ使います。ド・レ・ミ・ファは順に 0＋0、0＋1、1＋0、1＋1 の候補です。初期桁上がりが0なら、和の末尾が1になるレとミだけを鳴らしておきます。</p>
+  <p>A 選択では A が0ならド・レ、1ならミ・ファを保護します。B 選択では B が0ならド・ミ、1ならレ・ファを保護します。毎回ペダルを踏み替えると、両方が保護した鍵だけに響きが残り得ます。ほかの桁はもう一方の担当が守ります。</p>
+  <h3>桁上がりを渡す仕組み</h3>
+  <p>次の4鍵にも同じ候補を用意します。桁上がりが1なら、鳴る候補が内側の2鍵から外側の2鍵に入れ替わります。「繰上」は外側、「補数」は内側を扱います。保持で不要な響きを消し、打鍵で必要な響きを加えます。</p>
+  <p>例えば外側の鍵は A が1のときだけ打鍵し、B が0のときは先に無音で押さえて打鍵を阻みます。両方1なら鳴り、両方0なら保持の段階で消え、違うときは元の状態が続きます。内側は0と1を逆にして同じ操作をします。途中で音を聞いて弾き方を変える必要はありません。</p>
+  <h3>答えの読み方</h3>
+  <p>最後の打鍵音だけでなく、終わりに残っている響きを聴きます。C2 から白鍵4つずつに区切り、どれかが響く組の値を足します。最後の1鍵は最上位への桁上がりです。</p>
+  <ul id="keymap"></ul>
+  <p>例として2ビットの 1＋1（初期桁上がり0）なら、ソ（G2）だけが残り、答えは2です。</p>
+  <p>各弦が独立して響き続けると仮定した実験譜です。実機では減衰や共鳴が影響します。MusicXML の通常再生でも無音押下や打鍵の阻止は再現されないことがあります。</p>
+  <form method="dialog"><button>閉じる</button></form>
+</dialog>
+<script>
+'use strict'
+const $=id=>document.getElementById(id)
+const note=id=>['C','D','E','F','G','A','B'][id%7]+(2+Math.floor(id/7))
+function compile(w,a,b,c){
+ let n=4*w,all=Array.from({length:n+1},(_,k)=>k),pos=k=>k===n||k%4===0||k%4===3
+ let ops=[{kind:'init',i:-1,keys:all.filter(k=>+pos(k)===c)}]
+ for(let i=0;i<w;i++){
+ let u=a>>i&1,v=b>>i&1,here=all.slice(4*i,4*i+4)
+ ops.push({kind:'A',i,keys:here.filter(k=>Math.floor(k%4/2)!==u)},{kind:'B',i,keys:here.filter(k=>k%2!==v)})
+ for(let normal of [true,false]){
+ let keys=all.filter(k=>k>=4*(i+1)&&pos(k)===normal)
+ if(!keys.length)continue
+ let x=normal?u:1-u,y=normal?v:1-v
+ ops.push({kind:'hold',normal,i,keys,pedal:!!x,down:!!y},{kind:'play',normal,i,keys,strike:!!x,block:!y})
+ }
+ }
+ return ops
+}
+function parts(o,width){
+ const rest=Array.from({length:width*4+1},(_,i)=>i).filter(i=>!o.keys.includes(i))
+ let A=[],B=[],tap=[],beat=2,change=false
+ if(o.kind==='init'){tap=o.keys;beat=1}
+ if(o.kind==='A'||o.kind==='B'){
+  let local=rest.filter(i=>Math.floor(i/4)===o.i),others=rest.filter(i=>Math.floor(i/4)!==o.i)
+  A=o.kind==='A'?local:others;B=o.kind==='A'?others:local;change=true
+ }
+ if(o.kind==='hold'){change=!o.pedal;B=o.down?rest.concat(o.keys):rest}
+ if(o.kind==='play'){B=o.block?o.keys:[];tap=o.strike?o.keys:[]}
+ return {A,B,tap,beat,change}
+}
+const pretty=o=>o.kind==='init'?'初期音':(2**o.i)+'の位・'+({A:'A 選択',B:'B 選択',hold:o.normal?'繰上保持':'補数保持',play:o.normal?'繰上打鍵':'補数打鍵'})[o.kind]
+function pitches(arr,treble){return arr.filter(k=>(k>=14)===treble).sort((x,y)=>x-y)}
+const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+function musicXML(){
+ let ids=['A','B'],doc='<?xml version="1.0" encoding="UTF-8"?><score-partwise version="4.0"><work><work-title>ピアノ全加算器　A = '+a+'　B = '+b+'　初期繰り上がり '+c+'</work-title></work><part-list>'
+ for(let id of ids)doc+='<score-part id="P'+id+'"><part-name>'+id+'</part-name></score-part>'
+ doc+='</part-list>'
+ const rest=(n,v)=>'<note><rest'+(n===4?' measure="yes"':'')+'/><duration>'+n+'</duration><voice>'+v+'</voice><type>'+({1:'quarter',2:'half',4:'whole'})[n]+'</type><staff>'+v+'</staff></note>'
+ for(let id of ids){
+ doc+='<part id="P'+id+'">'
+ ops.forEach((o,i)=>{
+ let act=parts(o,w)
+ doc+='<measure number="'+(i+1)+'">'
+ if(i&&i%6===0)doc+='<print new-system="yes"/>'
+ if(!i)doc+='<attributes><divisions>1</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes>'
+ if(id===ids[0])doc+='<direction placement="above"><direction-type><words>'+esc(pretty(o))+'</words></direction-type><staff>1</staff></direction>'
+ if(id==='A'){
+ let pedal=(type,n)=>'<direction placement="below"><direction-type><pedal type="'+type+'" line="yes" sign="no"/></direction-type><offset>'+n+'</offset><staff>2</staff></direction>'
+ if(!i)doc+=pedal('start',0)
+ if(act.change)doc+=pedal('stop',1)+pedal('start',2)
+ if(i===ops.length-1)doc+='<direction placement="below"><direction-type><words>判定後にペダルを離す</words></direction-type><staff>2</staff></direction>'+pedal('stop',4)
+ }
+ for(let v of [1,2]){
+ if(v===2)doc+='<backup><duration>4</duration></backup>'
+ let silent=pitches(act[id],v===1),normal=id==='A'?pitches(act.tap,v===1):[],quiet=!!silent.length,keys=quiet?silent:normal
+ if(!keys.length){doc+=rest(4,v);continue}
+ if(!quiet&&act.beat===2)doc+=rest(1,v)
+ keys.forEach((k,j)=>{let n=note(k);doc+='<note'+(quiet?' dynamics="0"':'')+'>'+(j?'<chord/>':'')+'<pitch><step>'+n[0]+'</step><octave>'+n[1]+'</octave></pitch><duration>'+(quiet?3:1)+'</duration><voice>'+v+'</voice><type>'+(quiet?'half':'quarter')+'</type>'+(quiet?'<dot/><notehead filled="no">diamond</notehead>':'')+'<staff>'+v+'</staff></note>'})
+ if(quiet||act.beat===1)doc+=rest(1,v)
+ if(!quiet)doc+=rest(2,v)
+ }
+ if(i===ops.length-1)doc+='<barline location="right"><bar-style>light-heavy</bar-style></barline>'
+ doc+='</measure>'
+ })
+ doc+='</part>'
+ }
+ return doc+'</score-partwise>'
+}
+let a,b,c,w,ops
+function notes(F,act,part,upper) {
+  const clef=upper?'treble':'bass'
+  const rest=d=>new F.StaveNote({clef,keys:[upper?'b/4':'d/3'],align_center:d==='w',duration:d+'r'})
+  const silent=pitches(act[part],upper)
+  const keys=silent.length?silent:pitches(part==='A'?act.tap:[],upper)
+  if(!keys.length)return [rest('w')]
+  const chord=new F.StaveNote({
+    clef, auto_stem:true, duration:silent.length?'h':'q', dots:silent.length?1:0,
+    keys:keys.map(k=>note(k).toLowerCase().split('').join('/')+(silent.length?'/d1':''))
+  })
+  if(silent.length){
+    F.Dot.buildAndAttach([chord],{all:true})
+    return [chord,rest('q')]
+  }
+  return act.beat===1?[chord,rest('q'),rest('h')]:[rest('q'),chord,rest('h')]
+}
+function render(){
+  const F=Vex.Flow, target=$('score')
+  target.replaceChildren()
+  const per=Math.max(1,Math.floor((target.clientWidth-125)/225))
+  for(let start=0;start<ops.length;start+=per){
+    const row=ops.slice(start,start+per)
+    const width=Math.max(360,target.clientWidth)
+    const renderer=new F.Renderer(target,F.Renderer.Backends.SVG)
+    renderer.resize(width,700)
+    const ctx=renderer.getContext()
+    let x=44
+    row.forEach((op,j)=>{
+      const index=start+j, size=(width-130)/per+(j?0:80)
+      const act=parts(op,w)
+      const caption=new F.Stave(x,-28,size)
+      caption.setConfigForLines(Array.from({length:5},()=>({visible:false})))
+      caption.setText(pretty(op),F.Modifier.Position.ABOVE,{shift_y:54,justification:F.TextNote.Justification.CENTER})
+      caption.setContext(ctx).draw()
+      const staves=[],voices=[]
+      for(let r=0;r<4;r++){
+        const upper=r%2===0, part=r<2?'A':'B'
+        const stave=new F.Stave(x,74+r*135,size)
+        if(!j){
+          stave.addClef(upper?'treble':'bass')
+          if(!index)stave.addTimeSignature('4/4')
+        }
+        if(index===ops.length-1)stave.setEndBarType(F.Barline.type.END)
+        stave.setContext(ctx).draw()
+        staves.push(stave)
+        if(!upper&&!j){
+          const brace=new F.StaveConnector(staves[r-1],stave)
+          brace.setType(F.StaveConnector.type.BRACE).setText(part).setContext(ctx).draw()
+        }
+        voices.push(new F.Voice().addTickables(notes(F,act,part,upper)).setStave(stave))
+      }
+      // Keep pedal events aligned even when both players rest.
+      const beats=Array.from({length:4},()=>new F.GhostNote('q'))
+      voices.push(new F.Voice().addTickables(beats).setStave(staves[3]))
+      const origin=Math.max(...staves.map(s=>s.getNoteStartX()))
+      staves.forEach(s=>s.setNoteStartX(origin))
+      const fmt=new F.Formatter()
+      voices.forEach(v=>fmt.joinVoices([v]))
+      fmt.format(voices,x+size-origin-20)
+      voices.forEach((v,i)=>v.draw(ctx,staves[i]||staves[3]))
+      function pedal(events,release=false){
+        const mark=new F.PedalMarking(events).setType(F.PedalMarking.type.TEXT)
+        if(release)mark.setCustomText(' ','')
+        mark.setLine(4).setContext(ctx).draw()
+      }
+      if(!index)pedal([beats[0]])
+      if(act.change){
+        pedal([beats[0],beats[1]],true)
+        pedal([beats[2]])
+      }
+      x+=size
+    })
+  }
+}
+function update(){
+  $('save').disabled=true
+  $('status').textContent=''
+  $('score').replaceChildren()
+  if(!$('inputs').checkValidity()){
+    $('status').textContent='A・B は 0〜255、ビット数は 1〜8 の整数で入力してください。'
+    return
+  }
+  a=+$('a').value;b=+$('b').value;c=+$('carry').value
+  w=Math.max(+$('bits').value,Math.max(a,b).toString(2).length)
+  $('bits').value=w
+  ops=compile(w,a,b,c)
+  $('keymap').innerHTML=Array.from({length:w+1},(_,i)=>
+    '<li>'+note(i*4)+(i<w?' 〜 '+note(i*4+3):'')+' → '+2**i+'</li>').join('')
+  $('save').disabled=false
+  try{render()}catch(error){
+    $('status').textContent='楽譜を表示できません。VexFlow の読み込みを確認してください。'
+    console.error(error)
+  }
+}
+$('inputs').oninput=update
+$('inputs').onsubmit=e=>e.preventDefault()
+$('help').onclick=()=>$('guide').showModal()
+$('save').onclick=()=>{
+  const link=document.createElement('a')
+  link.href=URL.createObjectURL(new Blob([musicXML()],{type:'application/vnd.recordare.musicxml+xml'}))
+  link.download='piano-'+a+'-'+b+'-c'+c+'-'+w+'bit.musicxml'
+  link.click()
+  setTimeout(()=>URL.revokeObjectURL(link.href),1500)
+}
+let timer
+window.onresize=()=>{clearTimeout(timer);timer=setTimeout(update,160)}
+update()
+</script>
+</body>
+</html>
