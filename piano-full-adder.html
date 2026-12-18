@@ -30,7 +30,7 @@ svg { display: block; }
 <dialog id="guide" aria-labelledby="title">
   <form method="dialog"><button autofocus>閉じる</button></form>
   <h2 id="title">ピアノでどうやって足すの？</h2>
-  <p>A と B に 0〜255 を入れると、A ＋ B ＋ 初期桁上がりを演奏する総譜ができます。ビット数は各入力を何桁の二進数で扱うかです。足りないときは自動で増えます。</p>
+  <p>A と B に 0〜255 を入れると、A ＋ B ＋ 初期桁上がりを演奏する総譜ができます。ビット数は各入力を何桁の二進数で扱うかです。入力が収まらない間だけ自動で増え、収まると指定したビット数に戻ります。</p>
   <h3>弾き方</h3>
   <p>同じピアノで上の大譜表を A、下を B が担当します。広い和音は複数人で分担してください。1小節が1操作です。</p>
   <ul>
@@ -195,6 +195,11 @@ function render(){
     })
   }
 }
+// Automatic expansion must not overwrite the user's preferred width.
+let preferredBits=Number($('bits').value)
+$('bits').oninput=()=>{
+  if($('bits').validity.valid) preferredBits=$('bits').valueAsNumber
+}
 function update(){
   $('save').disabled=true
   $('status').textContent=''
@@ -204,7 +209,7 @@ function update(){
     return
   }
   a=+$('a').value;b=+$('b').value;c=+$('carry').value
-  w=Math.max(+$('bits').value,Math.max(a,b).toString(2).length)
+  w=Math.max(preferredBits,Math.max(a,b).toString(2).length)
   $('bits').value=w
   ops=compile(w,a,b,c)
   $('keymap').innerHTML=Array.from({length:w+1},(_,i)=>
